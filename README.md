@@ -10,8 +10,10 @@ App estático de finanças pessoais, 100% offline (PWA) e com dados guardados s�
 
 ## Recursos
 - Contas, cartões (fatura, limite, parcelas), receitas, despesas e transferências
+- Perfil opcional salvo apenas no aparelho (sem conta online ou senha)
+- Botão para zerar todos os dados com confirmação digitada e aviso de irreversibilidade
 - Painel financeiro com progresso e conquistas por organização, contas em dia e economia consciente
-- **Importação de extratos** OFX e CSV: identifica Pix, débito, boleto, tarifas, fatura e parcelas, evita duplicados e aprende categorias do seu histórico
+- **Importação de extratos** OFX, CSV e XLSX: identifica Pix, débito, boleto, tarifas, fatura e parcelas, pré-visualiza lançamentos, evita duplicados e aprende categorias do seu histórico. XLSX lê a primeira aba e suporta arquivos de até 20 MB; XLS antigo deve ser convertido para XLSX ou CSV.
 - Backup/restauração em texto e exportação CSV
 
 ## Publicar

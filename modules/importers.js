@@ -149,11 +149,27 @@ export function parseOFX(text) {
 function parseCsvRows(text) {
   const lines = text.split(/\r?\n/).filter(line => line.trim()).slice(0, 15);
   let delimiter = ";";
-  let bestCount = 0;
+  let bestScore = -1;
   [";", "\t", "|", ","].forEach(candidate => {
-    const count = lines.reduce((total, line) => total + line.split(candidate).length - 1, 0);
-    if (count > bestCount) {
-      bestCount = count;
+    const counts = lines.map(line => {
+      let count = 0;
+      let quoted = false;
+      for (let index = 0; index < line.length; index += 1) {
+        if (line[index] === '"') {
+          if (quoted && line[index + 1] === '"') index += 1;
+          else quoted = !quoted;
+        } else if (!quoted && line[index] === candidate) {
+          count += 1;
+        }
+      }
+      return count;
+    });
+    const frequencies = new Map();
+    counts.filter(count => count > 0).forEach(count => frequencies.set(count, (frequencies.get(count) || 0) + 1));
+    const [columns, consistentLines] = [...frequencies.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0] || [0, 0];
+    const score = consistentLines * 100 + columns;
+    if (score > bestScore) {
+      bestScore = score;
       delimiter = candidate;
     }
   });
@@ -198,8 +214,7 @@ function parseCsvRows(text) {
   return rows;
 }
 
-export function parseCSV(text) {
-  const rows = parseCsvRows(text);
+export function parseSpreadsheetRows(rows) {
   let header;
   let headerIndex = -1;
 
@@ -276,6 +291,10 @@ export function parseCSV(text) {
     rows: parsedRows,
     meta: { kind: header.includes("title") && header.includes("category") ? "card" : "" }
   };
+}
+
+export function parseCSV(text) {
+  return parseSpreadsheetRows(parseCsvRows(text));
 }
 
 export const transactionLabels = { fat: "Fatura", pgcard: "Pgto. da fatura" };

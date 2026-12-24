@@ -23,6 +23,16 @@ test("parses CSV dates, signed amounts, descriptions, and transaction IDs", () =
   ]);
 });
 
+test("detects comma-separated files without splitting commas inside quoted descriptions", () => {
+  const parsed = parseCSV(
+    'Data,Descrição,Valor,Identificador\n08/03/2026,"Café, Centro",-12.50,mov-2'
+  );
+
+  assert.equal(parsed.rows[0].desc, "Café, Centro");
+  assert.equal(parsed.rows[0].amt, -1250);
+  assert.equal(parsed.rows[0].ext, "csv:mov-2");
+});
+
 test("parses OFX transactions and identifies card statements", () => {
   const parsed = parseOFX(
     "<OFX><CCSTMTRS><ACCTID>123</ACCTID><STMTTRN><DTPOSTED>20260308120000"

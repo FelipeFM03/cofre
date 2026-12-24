@@ -8,11 +8,13 @@ import {
   normalizeDescription as nkey,
   parcel,
   parseCSV,
+  parseSpreadsheetRows,
   parseOFX,
   parseStatementAmount as pamt,
   tagOf,
   transactionLabels as TL
 } from "./modules/importers.js";
+import { parseXLSX } from "./modules/xlsx.js";
 
 (function(){
 var $=function(s){return document.querySelector(s)};
@@ -20,9 +22,9 @@ var uid=function(){return Math.random().toString(36).slice(2,9)+Date.now().toStr
 var esc=function(s){return String(s).replace(/[&<>"]/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]})};
 var M=function(c){return S.set.hide?"R$ ••••":brl(c)};
 /* ===== estado e persistência (IndexedDB) ===== */
-var S,ui={tab:"home",month:today().slice(0,7),ft:"all",q:"",sheet:null,f:null,sel:null,del:null,rc:false,bk:"",ms:""};
+var S,ui={tab:"home",month:today().slice(0,7),ft:"all",q:"",sheet:null,f:null,sel:null,del:null,rc:false,bk:"",ms:"",resetText:"",resetError:""};
 function seed(){var c=function(n,k){return{id:uid(),name:n,kind:k}};return{v:1,acc:[{id:uid(),name:"Carteira",type:"cash",open:0}],
- cat:["Alimentação","Mercado","Transporte","Moradia","Saúde","Lazer","Educação","Assinaturas","Compras","Outras despesas"].map(function(n){return c(n,"d")}).concat(["Salário","Rendimentos","Outras receitas"].map(function(n){return c(n,"r")})),tx:[],set:{hide:false,theme:"auto"}}}
+ cat:["Alimentação","Mercado","Transporte","Moradia","Saúde","Lazer","Educação","Assinaturas","Compras","Outras despesas"].map(function(n){return c(n,"d")}).concat(["Salário","Rendimentos","Outras receitas"].map(function(n){return c(n,"r")})),tx:[],profile:{name:""},set:{hide:false,theme:"auto"}}}
 function load(){return loadState()}
 function save(){return saveState(S).catch(function(error){console.error("Não foi possível salvar os dados locais.",error);toast("Não foi possível salvar neste navegador. Faça backup.")})}
 /* ===== regras financeiras ===== */
@@ -32,6 +34,7 @@ function total(){return S.acc.filter(function(a){return!a.arch}).reduce(function
 function stats(m){var o={rp:0,dp:0,rq:0,dq:0,late:0};S.tx.forEach(function(t){if(t.type==="t"||t.type==="i"||t.date.indexOf(m)!==0)return;o[(t.type==="r"?"r":"d")+(t.status==="paid"?"p":"q")]+=t.amt;if(t.status!=="paid"&&t.date<today())o.late++});return o}
 function proj(m){return total()-dueSum(m+"-31")+S.tx.reduce(function(s,t){return t.status!=="paid"&&t.type!=="t"&&!t.card&&t.date<=m+"-31"?s+(t.type==="r"?t.amt:-t.amt):s},0)}
 function validate(o){if(!o||o.v!==1||!Array.isArray(o.acc)||!Array.isArray(o.cat)||!Array.isArray(o.tx))return"Arquivo de backup inválido.";
+ if(o.profile!==undefined&&(!o.profile||typeof o.profile.name!=="string"||o.profile.name.length>40))return"Perfil inválido no backup.";
  var A={},C={};o.acc.forEach(function(a){A[a.id]=1});o.cat.forEach(function(c){C[c.id]=1});var CD={};(o.card||[]).forEach(function(c){CD[c.id]=1});if(Object.keys(A).length!==o.acc.length)return"Contas duplicadas no backup.";
  for(var i=0;i<o.acc.length;i++)if(!Number.isInteger(o.acc[i].open))return"Saldo inicial inválido.";
  for(var j=0;j<o.tx.length;j++){var t=o.tx[j];if(!Number.isInteger(t.amt)||t.amt<=0)return"Valor inválido em um lançamento.";if(t.card){if(!CD[t.card])return"Lançamento com cartão inexistente.";if(t.type==="i"&&!A[t.acc])return"Pagamento com conta inexistente."}else if(!A[t.acc]||(t.type==="t"&&(!A[t.to]||t.to===t.acc)))return"Lançamento com conta inexistente.";if(t.type!=="t"&&t.type!=="i"&&!C[t.cat])return"Lançamento com categoria inexistente.";if(!/^\d{4}-\d{2}-\d{2}$/.test(t.date))return"Data inválida."}
@@ -71,10 +74,12 @@ function accs(){return'<div class="top"><b>Contas</b></div>'+S.acc.filter(functi
  '<div class="c" style="margin-top:14px"><h3>Em construção</h3><ul><li>Orçamentos, metas e recorrências</li><li>Investimentos e patrimônio</li><li>Relatórios em PDF</li></ul></div>'}
 function more(){var o=JSON.stringify(Object.assign({},S,{exp:new Date().toISOString(),chk:S.tx.length+":"+S.tx.reduce(function(s,t){return s+t.amt},0)}));
  var csv="Data;Tipo;Descrição;Categoria;Conta;Destino;Valor;Status\n"+S.tx.slice().sort(function(a,b){return a.date.localeCompare(b.date)}).map(function(t){return[fd(t.date),{r:"Receita",d:"Despesa",t:"Transferência",i:"Pgto. fatura"}[t.type],'"'+t.desc.replace(/"/g,'""')+'"',cname(t.cat),t.card?"Cartão "+cardOf(t.card).name:aname(t.acc),t.to?aname(t.to):"",plain(t.amt),t.status==="paid"?"Pago":"Pendente"].join(";")}).join("\n");
- var li=S.set.lastImp;return'<div class="top"><b>Mais</b></div><div class="c"><h3>Importar extrato</h3><small style="color:var(--mut)">OFX ou CSV do seu banco ou cartão: identifica Pix, débito, boleto, tarifas, fatura e parcelas.</small><button class="btn" data-a="imp">↓ Importar extrato</button>'+(li&&li.ids.length?'<button class="btn '+(ui.undo?"x":"s")+'" data-a="iundo">'+(ui.undo?"Toque de novo: remover "+li.ids.length+" lançamentos":"Desfazer última importação ("+li.ids.length+")")+"</button>":"")+"</div>"+'<div class="c"><div class="sw"><span>Ocultar valores</span><button class="btn s" style="width:auto;margin:0" data-a="eye">'+(S.set.hide?"Ativado":"Desativado")+'</button></div><div class="sw"><span>Aparência</span><button class="btn s" style="width:auto;margin:0" data-a="th">'+({auto:"Automática",light:"Clara",dark:"Escura"})[S.set.theme]+"</button></div></div>"+
+ var li=S.set.lastImp;return'<div class="top"><b>Mais</b></div><div class="c"><h3>Seu perfil</h3><small style="color:var(--mut)">'+(S.profile.name?"Olá, "+esc(S.profile.name)+".":"Adicione um nome para personalizar o Cofre.")+' O perfil fica salvo apenas neste aparelho; não é uma conta nem usa senha.</small><label for="profile-name">Nome ou apelido</label><input id="profile-name" maxlength="40" autocomplete="nickname" value="'+esc(S.profile.name)+'" placeholder="Como podemos te chamar?"><button class="btn s" data-a="profile">Salvar perfil</button></div>'+
+ '<div class="c"><h3>Importar extrato</h3><small style="color:var(--mut)">OFX, CSV ou Excel (.xlsx). Pré-visualiza lançamentos e identifica possíveis duplicados antes de importar.</small><button class="btn" data-a="imp">↓ Importar extrato</button>'+(li&&li.ids.length?'<button class="btn '+(ui.undo?"x":"s")+'" data-a="iundo">'+(ui.undo?"Toque de novo: remover "+li.ids.length+" lançamentos":"Desfazer última importação ("+li.ids.length+")")+"</button>":"")+"</div>"+'<div class="c"><div class="sw"><span>Ocultar valores</span><button class="btn s" style="width:auto;margin:0" data-a="eye">'+(S.set.hide?"Ativado":"Desativado")+'</button></div><div class="sw"><span>Aparência</span><button class="btn s" style="width:auto;margin:0" data-a="th">'+({auto:"Automática",light:"Clara",dark:"Escura"})[S.set.theme]+"</button></div></div>"+
  '<div class="c"><h3>Backup completo</h3><small style="color:var(--mut)">Seus dados ficam só neste navegador. Copie o texto abaixo e guarde em um lugar seguro (Notas, e-mail, iCloud).</small><textarea id="bk" rows="4" readonly>'+esc(o)+'</textarea><button class="btn s" data-a="cp" data-w="bk">Copiar backup</button></div>'+
  '<div class="c"><h3>Restaurar backup</h3><textarea id="rs" rows="3" placeholder="Cole aqui o texto do backup">'+esc(ui.bk)+'</textarea><button class="btn '+(ui.rc?"x":"s")+'" data-a="rest">'+(ui.rc?"Toque de novo: isto substitui todos os dados atuais":"Restaurar")+"</button></div>"+
- '<div class="c"><h3>Exportar lançamentos (CSV)</h3><textarea id="csv" rows="3" readonly>'+esc(csv)+'</textarea><button class="btn s" data-a="cp" data-w="csv">Copiar CSV</button></div>'}
+ '<div class="c"><h3>Exportar lançamentos (CSV)</h3><textarea id="csv" rows="3" readonly>'+esc(csv)+'</textarea><button class="btn s" data-a="cp" data-w="csv">Copiar CSV</button></div>'+
+ '<div class="c"><h3>Zona de segurança</h3><small style="color:var(--mut)">Apaga seus dados financeiros, seu perfil e suas configurações deste aparelho. Exporte um backup antes: esta ação não tem desfazer.</small><button class="btn x" data-a="reset">Zerar todos os dados</button></div>'}
 function cardOf(id){return S.card.find(function(c){return c.id===id})}
 function addm(d,k){var p=d.split("-").map(Number),m=p[1]-1+k,y=p[0]+Math.floor(m/12);m=(m%12+12)%12;return y+"-"+pad(m+1)+"-"+pad(Math.min(p[2],new Date(y,m+1,0).getDate()))}
 function ikey(c,d){var p=d.split("-").map(Number),y=p[0],m=p[1];if(p[2]>c.close){m++;if(m>12){m=1;y++}}return y+"-"+pad(m)}
@@ -116,7 +121,8 @@ function detail(){var t=S.tx.find(function(x){return x.id===ui.sel});if(!t)retur
  (t.card?'<div style="height:14px"></div>':'<button class="btn" data-a="tg" style="margin-top:14px">'+(t.status==="paid"?"Marcar como pendente":(t.type==="r"?"Marcar como recebido":"Marcar como pago"))+"</button>")+(t.type==="i"?"":'<button class="btn s" data-a="edit">Editar</button><button class="btn s" data-a="dup">Duplicar</button>')+(t.grp?'<button class="btn '+(ui.del==="g"?"x":"s")+'" data-a="delg">'+(ui.del==="g"?"Toque de novo: excluir todas":"Excluir as "+t.of+" parcelas")+"</button>":"")+'<button class="btn '+(ui.del===1?"x":"s")+'" data-a="del">'+(ui.del===1?"Toque de novo para excluir":"Excluir")+"</button></div></div>"}
 function accform(){var f=ui.f;return'<div class="ov" data-a="close"><div class="sh" data-stop="1"><h3 style="margin:0 0 8px">'+(f.id?"Editar conta":"Nova conta")+'</h3><label>Nome</label><input data-k="name" value="'+esc(f.name)+'"><label>Tipo</label><select data-k="type">'+opts([["cash","Dinheiro"],["bank","Conta corrente"],["sav","Poupança"],["wal","Carteira digital"],["inv","Investimento"]],f.type)+"</select><label>Saldo inicial</label>"+
  '<input data-k="open" inputmode="decimal" placeholder="0,00" value="'+esc(f.open)+'"><button class="btn" data-a="sacc">Salvar conta</button>'+(f.id?'<button class="btn s" data-a="arch">Arquivar conta</button>':"")+'<div id="fe" class="bad" style="text-align:center"></div></div></div>'}
-function render(){var b={home:home,txs:txs,accs:accs,more:more,card:cardview}[ui.tab](),sc=$("#ov .sh"),st=sc?sc.scrollTop:0;$("#app").innerHTML=b+nav();$("#ov").innerHTML=ui.sheet==="form"?form():ui.sheet==="det"?detail():ui.sheet==="acc"?accform():ui.sheet==="card"?cform():ui.sheet==="pay"?pform():ui.sheet==="imp"?impform():"";if(st&&$("#ov .sh"))$("#ov .sh").scrollTop=st}
+function resetform(){return'<div class="ov" data-a="close"><div class="sh" data-stop="1"><h3 style="margin:0 0 8px">Zerar todos os dados?</h3><p>Isso apagará contas, cartões, lançamentos, perfil e configurações salvos neste aparelho. A ação não pode ser desfeita. Se precisar, cancele e copie seu backup primeiro.</p><label for="reset-confirm">Digite ZERAR para confirmar</label><input id="reset-confirm" data-reset-confirm autocomplete="off" autocapitalize="characters" value="'+esc(ui.resetText)+'"><div id="fe" class="bad" style="text-align:center">'+esc(ui.resetError)+'</div><button class="btn x" data-a="wipe"'+(ui.resetText==="ZERAR"?"":" disabled")+' >Apagar tudo e restaurar o Cofre</button><button class="btn s" data-a="close">Cancelar</button></div></div>'}
+function render(){var b={home:home,txs:txs,accs:accs,more:more,card:cardview}[ui.tab](),sc=$("#ov .sh"),st=sc?sc.scrollTop:0;$("#app").innerHTML=b+nav();$("#ov").innerHTML=ui.sheet==="form"?form():ui.sheet==="det"?detail():ui.sheet==="acc"?accform():ui.sheet==="card"?cform():ui.sheet==="pay"?pform():ui.sheet==="imp"?impform():ui.sheet==="reset"?resetform():"";if(st&&$("#ov .sh"))$("#ov .sh").scrollTop=st}
 /* ===== ações ===== */
 function newTx(t){var a=S.acc.filter(function(x){return!x.arch})[0].id;ui.f={type:t||"d",amt:"",desc:"",cat:"",acc:a,to:"",date:today(),status:"paid"};ui.sheet="form";ui.sel=null;render();var e=$("#amt");if(e)e.focus()}
 function err(m){var e=$("#fe");if(e)e.textContent=m}
@@ -127,13 +133,21 @@ function saveForm(){var f=ui.f,amt=parse(f.amt);if(!(amt>0))return err("Informe 
 function saveAcc(){var f=ui.f,o=parse(f.open);if(!f.name.trim())return err("Dê um nome à conta.");if(isNaN(o))return err("Saldo inicial inválido.");
  if(f.id){var a=S.acc.find(function(x){return x.id===f.id});a.name=f.name.trim();a.type=f.type;a.open=o}else S.acc.push({id:uid(),name:f.name.trim(),type:f.type,open:o});ui.sheet=null;save().then(function(){render();toast("Conta salva")})}
 function copy(id){var e=$("#"+id);e.select();var ok=false;try{ok=document.execCommand("copy")}catch(x){}toast(ok?"Copiado":"Selecione o texto e copie manualmente")}
+function saveProfile(){var name=$("#profile-name").value.trim();if(!name)return toast("Informe um nome ou apelido.");if(name.length>40)return toast("Use até 40 caracteres.");
+ var next=Object.assign({},S,{profile:{name:name}});saveState(next).then(function(){S=next;render();toast("Perfil salvo neste aparelho")}).catch(function(error){console.error("Não foi possível salvar o perfil local.",error);toast("Não foi possível salvar seu perfil.")})}
+function resetAll(){if(ui.resetText!=="ZERAR")return;
+ var fresh=seed();fresh.profile={name:""};ui.resetError="";
+ saveState(fresh).then(function(){S=fresh;ui.tab="home";ui.month=today().slice(0,7);ui.ft="all";ui.q="";ui.sheet=null;ui.sel=null;ui.resetText="";ui.resetError="";ui.rc=false;theme();render();toast("Dados apagados; o Cofre está pronto para recomeçar.")}).catch(function(error){console.error("Não foi possível zerar os dados locais.",error);ui.resetError="O armazenamento não confirmou a operação. Seus dados atuais foram mantidos.";render()})}
 function restore(){var el=$("#rs");ui.bk=el.value;var o;try{o=JSON.parse(ui.bk)}catch(x){return toast("Texto de backup inválido.")}var e=validate(o);if(e)return toast(e);
- if(!ui.rc){ui.rc=true;return render()}ui.rc=false;S={v:1,acc:o.acc,cat:o.cat,tx:o.tx,card:o.card||[],set:o.set||{hide:false,theme:"auto"}};ui.bk="";theme();save().then(function(){render();toast("Backup restaurado")})}
+ if(!ui.rc){ui.rc=true;return render()}ui.rc=false;S={v:1,acc:o.acc,cat:o.cat,tx:o.tx,card:o.card||[],profile:o.profile||{name:""},set:o.set||{hide:false,theme:"auto"}};ui.bk="";theme();save().then(function(){render();toast("Backup restaurado")})}
 document.addEventListener("click",function(e){var el=e.target.closest("[data-a]");if(!el)return;if(el.classList.contains("ov")&&e.target.closest("[data-stop]"))return;var a=el.dataset.a,d=el.dataset;
  if(a==="tab"){ui.tab=d.t;ui.ft="all";ui.rc=false;render()}else if(a==="pm"||a==="nm"){ui.month=shift(ui.month,a==="pm"?-1:1);render()}
  else if(a==="eye"){S.set.hide=!S.set.hide;save();render()}else if(a==="th"){S.set.theme={auto:"light",light:"dark",dark:"auto"}[S.set.theme];theme();save();render()}
  else if(a==="go"){ui.ft=d.ft;ui.tab="txs";render()}else if(a==="ft"){ui.ft=d.v;render()}
- else if(a==="new")newTx(d.t);else if(a==="close"){ui.sheet=null;ui.del=null;render()}
+ else if(a==="new")newTx(d.t);else if(a==="close"){ui.sheet=null;ui.del=null;ui.resetText="";ui.resetError="";render()}
+ else if(a==="profile")saveProfile();
+ else if(a==="reset"){ui.resetText="";ui.resetError="";ui.sheet="reset";render()}
+ else if(a==="wipe")resetAll();
  else if(a==="ty"){ui.f.type=d.v;ui.f.cat="";if(d.v==="t")ui.f.card="";render()}else if(a==="cat"){ui.f.cat=d.v;render()}else if(a==="st"){ui.f.status=d.v;render()}else if(a==="save")saveForm();
  else if(a==="sel"){ui.sel=d.id;ui.del=null;ui.sheet="det";render()}
  else if(a==="tg"){var t=S.tx.find(function(x){return x.id===ui.sel});t.status=t.status==="paid"?"pending":"paid";ui.sheet=null;save().then(function(){render();toast("Status atualizado")})}
@@ -156,6 +170,7 @@ document.addEventListener("click",function(e){var el=e.target.closest("[data-a]"
  else if(a==="cbuy"){newTx("d");ui.f.card=ui.cid;render()}
  else if(a==="cp")copy(d.w);else if(a==="rest")restore();else impAct(a,d)});
 document.addEventListener("input",function(e){var t=e.target;if(t.id==="q"){ui.q=t.value;$("#list").innerHTML=list();return}
+ if(t.dataset.resetConfirm!==undefined){ui.resetText=t.value.toUpperCase();var button=$('[data-a="wipe"]');if(button)button.disabled=ui.resetText!=="ZERAR";return}
  if(t.dataset.k&&ui.f&&t.tagName!=="SELECT"){ui.f[t.dataset.k]=t.value;if(t.dataset.k==="desc"&&ui.f.type!=="t"&&!ui.f.cat){var g=guess(t.value,ui.f.type==="r"?"r":"d");if(g){ui.f.cat=g;var ch=document.querySelectorAll('[data-a="cat"]');ch.forEach(function(b){b.classList.toggle("on",b.dataset.v===g)})}}}});
 document.addEventListener("change",function(e){var t=e.target;if(impChange(t))return;if(t.dataset.k&&ui.f&&t.tagName==="SELECT"){var v=t.value;if(t.dataset.k==="acc"&&ui.sheet==="form"){if(v.indexOf("c:")===0)ui.f.card=v.slice(2);else{ui.f.card="";ui.f.acc=v}render()}else ui.f[t.dataset.k]=v}});
 function learned(d,k){var key=nkey(d),o={};if(!key)return"";S.tx.forEach(function(t){if(t.cat&&nkey(t.desc)===key)o[t.cat]=(o[t.cat]||0)+1});
@@ -172,7 +187,7 @@ function analyze(){var I=ui.imp,tg=I.target||"",isC=tg[0]==="c",id=tg.slice(2),p
   if(!dup&&p)dup=S.tx.some(function(t){return t.card===id&&t.n===p.n&&t.of===p.of&&t.amt===o.amt&&nkey(t.desc)===nkey(o.desc)});
   o.dup=dup;o.skip=tag==="pgcard"||(!isC&&tag==="fat"&&out);o.inc=!dup&&!o.skip;if(I.ov[i]!==undefined)o.inc=I.ov[i];if(I.co[i])o.cat=I.co[i];return o}).sort(function(a,b){return b.date.localeCompare(a.date)||b.i-a.i}):[]}
 function impform(){var I=ui.imp,h='<div class="ov"><div class="sh" data-stop="1">';
- if(I.stage==="pick")return h+'<h3 style="margin:0 0 6px">Importar extrato</h3><small style="color:var(--mut)">Aceita OFX (recomendado) e CSV dos principais bancos. A leitura acontece no seu aparelho; nada é enviado.</small><label class="btn" for="imf" style="margin-top:12px">Escolher arquivo do extrato</label><input type="file" id="imf" hidden><div id="fe" class="bad" style="text-align:center"></div><button class="btn s" data-a="imx">Cancelar</button></div></div>';
+ if(I.stage==="pick")return h+'<h3 style="margin:0 0 6px">Importar extrato ou planilha</h3><small style="color:var(--mut)">Aceita OFX, CSV e Excel (.xlsx). Em planilhas, lê a primeira aba e procura as colunas de data, valor e descrição. A leitura é local, neste aparelho.</small><label class="btn" for="imf" style="margin-top:12px">Escolher arquivo</label><input type="file" id="imf" accept=".ofx,.csv,.xlsx" hidden><div id="fe" class="bad" style="text-align:center"></div><button class="btn s" data-a="imx">Cancelar</button></div></div>';
  var T=impTargets(),n=I.rows.filter(function(r){return r.inc}).length,dp=I.rows.filter(function(r){return r.dup}).length,isC=(I.target||"")[0]==="c";
  var co=function(k,s){return S.cat.filter(function(c){return c.kind===k}).map(function(c){return'<option value="'+c.id+'"'+(c.id===s?" selected":"")+">"+esc(c.name)+"</option>"}).join("")};
  return h+'<h3 style="margin:0">'+esc(I.name)+'</h3><small style="color:var(--mut)">'+I.fmt+" · "+I.raw.length+" linhas lidas · "+n+" selecionadas"+(dp?" · "+dp+" já existiam":"")+'</small><label>Importar para</label><select data-it="1"><option value="">Escolha</option>'+opts(T,I.target)+"</select>"+
@@ -182,14 +197,26 @@ function impform(){var I=ui.imp,h='<div class="ov"><div class="sh" data-stop="1"
  (I.rows.length?I.rows.map(function(r){var tg=(r.tag?'<span class="tg">'+esc(TL[r.tag]||r.tag)+"</span>":"")+(r.par?'<span class="tg">Parcela '+r.par.n+"/"+r.par.of+"</span>":"")+(r.dup?'<span class="tg w">Já existe</span>':"")+(r.skip?'<span class="tg w">'+(r.tag==="fat"?"Já contada no cartão":"Já registrada")+"</span>":"");
   return'<div class="ir'+(r.inc?"":" off")+'"><button class="ck'+(r.inc?" on":"")+'" data-a="ict" data-i="'+r.i+'" aria-label="Incluir">'+(r.inc?"✓":"")+'</button><span class="mid"><b>'+esc(r.desc)+"</b><small>"+fd(r.date)+" "+tg+'</small><select data-ir="'+r.i+'">'+co(r.type,r.cat)+'</select></span><b class="'+(r.type==="r"?"r":"d")+'">'+(r.type==="r"?"+":"-")+M(r.amt)+"</b></div>"}).join(""):'<div class="em">Escolha o destino para ver os lançamentos.</div>')+
  '<div id="fe" class="bad" style="text-align:center"></div><button class="btn" data-a="idone"'+(n?"":" disabled")+">Importar "+n+" lançamento"+(n===1?"":"s")+'</button><button class="btn s" data-a="imback">Outro arquivo</button><button class="btn s" data-a="imx">Cancelar</button></div></div>'}
-function ingest(text,name){var o=null,fmt="OFX";
- if(/<OFX|<STMTTRN|OFXHEADER/i.test(text))o=parseOFX(text);else{o=parseCSV(text);fmt="CSV"}
- if(!o||!o.rows.length)return err("Não encontrei lançamentos. Exporte o extrato em OFX ou CSV no app ou site do banco.");
+function ingestParsed(o,name,fmt){if(!o||!o.rows.length)return err("Não encontrei lançamentos. Confira se a primeira aba tem colunas de data, valor e descrição.");
  var m=o.meta,k=m.kind||(/fatura|cart[aã]o|credit|card/i.test(name)?"card":"acc"),T=impTargets(),pick=function(c){var x=T.filter(function(t){return t[0][0]===c})[0];return x?x[0]:""},tg=m.acct&&S.set.imap&&S.set.imap[m.acct];
  if(!tg||!T.some(function(t){return t[0]===tg}))tg=T.some(function(t){return t[0]===S.set.lastTarget&&t[0][0]===k[0]})?S.set.lastTarget:pick(k==="card"?"c":"a");m.kind=k;
  ui.imp={stage:"review",name:name,fmt:fmt,raw:o.rows,meta:m,target:tg,flip:false,ov:{},co:{}};analyze();var P=0,N=0;ui.imp.raw.forEach(function(r){r.amt>0?P++:N++});ui.imp.pos=P;ui.imp.neg=N;render()}
-function readImp(f){if(!f)return;var r=new FileReader();r.onload=function(){var u=new Uint8Array(r.result.slice(0,4)),h=String.fromCharCode.apply(null,u);
- if(h==="%PDF")return err("PDF não é lido aqui. No app do banco, exporte o extrato em OFX ou CSV.");if(h.slice(0,2)==="PK")return err("Planilha Excel não é lida aqui. Exporte em CSV ou OFX.");ingest(decode(r.result),f.name)};r.onerror=function(){err("Não foi possível ler o arquivo.")};r.readAsArrayBuffer(f)}
+function ingest(text,name){var o=null,fmt="OFX";
+ if(/<OFX|<STMTTRN|OFXHEADER/i.test(text))o=parseOFX(text);else{o=parseCSV(text);fmt="CSV"}
+ if(!o||!o.rows.length)return err("Não encontrei lançamentos. Exporte o extrato em OFX ou CSV no app ou site do banco.");
+ ingestParsed(o,name,fmt)}
+function readImp(f){if(!f)return;if(f.size>20*1024*1024)return err("O arquivo deve ter até 20 MB.");
+ var ext=(f.name.split(".").pop()||"").toLowerCase(),r=new FileReader();r.onload=async function(){try{var bytes=new Uint8Array(r.result,0,Math.min(4,r.result.byteLength)),signature=String.fromCharCode.apply(null,bytes);
+  if(signature==="%PDF")return err("PDF não é lido aqui. Exporte a planilha do banco em XLSX ou CSV.");
+  if(ext==="xls")return err("O formato antigo .xls não é compatível. Salve a planilha como .xlsx ou CSV.");
+  if(ext==="xlsx"){if(signature.slice(0,2)!=="PK")return err("Este arquivo não parece ser uma planilha .xlsx válida.");
+   var rows=await parseXLSX(r.result);return ingestParsed(parseSpreadsheetRows(rows),f.name,"XLSX")}
+  if(signature.slice(0,2)==="PK")return err("Planilha compactada não reconhecida. Selecione um arquivo .xlsx.");
+  if(ext==="ofx"||/<OFX|<STMTTRN|OFXHEADER/i.test(decode(r.result)))return ingest(decode(r.result),f.name);
+  if(ext!=="csv")return err("Formato não reconhecido. Escolha um arquivo OFX, CSV ou XLSX.");
+  return ingest(decode(r.result),f.name)
+ }catch(error){console.error("Falha ao ler o extrato ou planilha.",error);err(error.message||"Não foi possível ler o arquivo.")}};
+ r.onerror=function(){err("Não foi possível ler o arquivo.")};r.readAsArrayBuffer(f)}
 function doImport(){var I=ui.imp,isC=I.target[0]==="c",id=I.target.slice(2),made=[];
  I.rows.filter(function(r){return r.inc}).forEach(function(r){var t={id:uid(),type:r.type,desc:r.desc,amt:r.amt,date:r.date,status:"paid",cat:r.cat,imp:1};if(r.ext)t.ext=r.ext;if(isC)t.card=id;else t.acc=id;
   if(r.par){var s=nkey(r.desc)+r.par.of+r.amt+addm(r.date,1-r.par.n).slice(0,7),h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;t.grp="g"+Math.abs(h).toString(36);t.n=r.par.n;t.of=r.par.of;t.desc=r.desc+" ("+r.par.n+"/"+r.par.of+")"}made.push(t)});
@@ -207,5 +234,5 @@ function impChange(t){if(t.id==="imf"){readImp(t.files[0]);t.value="";return tru
  if(t.dataset.ir!==undefined){ui.imp.co[t.dataset.ir]=t.value;return true}return false}
 
 if(window.__COFRE_TEST__)window.__COFRE_TEST__({parseOFX:parseOFX,parseCSV:parseCSV,pamt:pamt,tagOf:tagOf,clean:clean,parcel:parcel,ingest:ingest,ui:function(){return ui},decode:decode,doImport:doImport,S:function(){return S}});
-load().then(function(s){S=s||seed();S.card=S.card||[];if(!s)save();theme();render()}).catch(function(error){console.error("Não foi possível carregar os dados locais.",error);$("#app").innerHTML='<div class="c"><h2>Não foi possível abrir seus dados</h2><p>O Cofre não conseguiu acessar o armazenamento deste navegador. Seus dados existentes não foram substituídos.</p></div>'});
+load().then(function(s){S=s||seed();S.card=S.card||[];S.profile=S.profile&&typeof S.profile.name==="string"?S.profile:{name:""};if(!s)save();else if(!s.profile)save();theme();render()}).catch(function(error){console.error("Não foi possível carregar os dados locais.",error);$("#app").innerHTML='<div class="c"><h2>Não foi possível abrir seus dados</h2><p>O Cofre não conseguiu acessar o armazenamento deste navegador. Seus dados existentes não foram substituídos.</p></div>'});
 })();

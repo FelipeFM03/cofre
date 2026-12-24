@@ -1,4 +1,4 @@
-const CACHE = "cofre-v3";
+const CACHE = "cofre-v4";
 const FILES = [
   "./",
   "./index.html",
@@ -8,6 +8,7 @@ const FILES = [
   "./modules/importers.js",
   "./modules/rewards.js",
   "./modules/storage.js",
+  "./modules/xlsx.js",
   "./manifest.webmanifest",
   "./icon-192.png",
   "./icon-512.png",
